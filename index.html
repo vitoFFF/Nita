@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Vertical Path Climber</title>
+<style>
+    /* ... CSS is unchanged ... */
+    html, body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #222;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        touch-action: none;
+    }
+
+    .container {
+        width: 100%;
+        height: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+    }
+
+    canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+        background: #111;
+        position: absolute;
+        top: 0;
+        left: 0;
+    }
+
+    #ui {
+        position: absolute;
+        top: 20px;
+        left: 50%;
+        transform: translateX(-50%);
+        color: white;
+        text-align: center;
+        text-shadow: 1px 1px 3px rgba(0,0,0,0.7);
+        z-index: 10;
+        font-size: 1.5rem;
+        font-weight: bold;
+    }
+    
+    #instructions {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+        background: rgba(0,0,0,0.6);
+        color: white;
+        display: flex;
+        flex-direction: column; /* *** NEW *** Allow for subtitle */
+        justify-content: center;
+        align-items: center;
+        font-size: 1.8rem; /* *** MODIFIED *** Slightly larger */
+        text-align: center;
+        z-index: 20;
+        cursor: pointer;
+        transition: opacity 0.3s ease;
+        padding: 20px;
+        box-sizing: border-box;
+    }
+    /* *** NEW *** Styling for restart subtitle */
+    #instructions small {
+        font-size: 1.2rem;
+        margin-top: 10px;
+        font-weight: normal;
+    }
+</style>
+</head>
+<body>
+
+<div class="container">
+    <canvas id="game"></canvas>
+    
+    <div id="ui">
+        <div>Score: <span id="score">0</span></div>
+    </div>
+
+    <div id="instructions">Tap and Hold to Climb</div>
+</div>
+
+<script>
+// --- Canvas and UI ---
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const instructions = document.getElementById("instructions");
+const scoreUI = document.getElementById("score");
+
+let w, h;
+
+// --- Game Constants ---
+const PLAYER_SPEED = 5;
+const PATH_DETAIL = 10;
+const SCORE_COLORS = ['limegreen', '#00FFFF', '#FFD700', '#FF69B4', '#FFA500', '#9370DB'];
+const OBSTACLE_COLOR = '#ff4444'; // *** NEW ***
+
+// --- Game State & Objects ---
+let player = { x: 0, y: 0, size: 24, opacity: 1 };
+let camera = { x: 0, y: 0, followSpeed: 0.1 };
+
+let allControlPoints = [];
+let path = [];
+let pathIndex = 0;
+let initialY = 0;
+let currentColor = SCORE_COLORS[0];
+
+let environmentObjects = [];
+let obstacles = []; // *** NEW *** Array to hold obstacles
+let cleanupCounter = 0;
+
+let pressing = false;
+let score = 0;
+let gameStarted = false;
+let isGameOver = false; // *** NEW *** Game over state
+
+
+// --- Core Game Logic ---
+
+// *** MODIFIED FUNCTION ***
+function resetGame() {
+    allControlPoints = [];
+    path = [];
+    environmentObjects = [];
+    obstacles = []; // *** NEW ***
+    score = 0;
+    currentColor = SCORE_COLORS[0];
+    
+    initialY = h * 0.8;
+    player.x = w / 2;
+    player.y = initialY;
+    player.opacity = 1; // *** NEW ***
+    
+    allControlPoints.push({ x: player.x, y: player.y });
+
+    camera.x = player.x;
+    camera.y = player.y;
+
+    pathIndex = 0;
+    generateMorePath();
+
+    // *** NEW *** Reset UI states
+    isGameOver = false;
+    // Don't reset gameStarted, as it only controls the very first instruction screen
+    if (gameStarted) {
+        instructions.style.display = 'none';
+        instructions.style.opacity = '0';
+    }
+    instructions.innerHTML = 'Tap and Hold to Climb'; // Reset text for next game over
+}
+
+// *** MODIFIED FUNCTION ***
+function generateMorePath() {
+    const numNewPoints = 10;
+    const segmentLength = 150;
+    const xWobble = w * 0.7;
+
+    let lastPoint = allControlPoints[allControlPoints.length - 1];
+    const newControlPoints = [];
+
+    for (let i = 0; i < numNewPoints; i++) {
+        let newX = lastPoint.x + (Math.random() - 0.5) * xWobble;
+        newX = Math.max(w * 0.1, Math.min(w * 0.9, newX));
+        const newY = lastPoint.y - (segmentLength * (0.8 + Math.random() * 0.4));
+        lastPoint = { x: newX, y: newY };
+        allControlPoints.push(lastPoint);
+        newControlPoints.push(lastPoint);
+    }
+    
+    newControlPoints.forEach(point => {
+        // --- LAYER 1: Near-path, faster-moving objects (higher depth value) ---
+        // ... (this part is unchanged)
+        const nearSpawnCount = 5 + Math.floor(Math.random() * 5);
+        for (let i = 0; i < nearSpawnCount; i++) {
+            const side = Math.random() < 0.5 ? -1 : 1;
+            const dist = 40 + Math.random() * 110;
+            const depth = 0.6 + Math.random() * 0.3;
+            const obj = { x: point.x + dist * side, y: point.y + (Math.random() - 0.5) * segmentLength, depth: depth, radius: depth * 4, color: SCORE_COLORS[Math.floor(Math.random() * SCORE_COLORS.length)], opacity: depth * 0.5 };
+            environmentObjects.push(obj);
+        }
+
+        // --- LAYER 2: Far-background, slower-moving objects (lower depth value) ---
+        // ... (this part is unchanged)
+        const farSpawnCount = 1 + Math.floor(Math.random() * 3);
+        for (let i = 0; i < farSpawnCount; i++) {
+            const side = Math.random() < 0.5 ? -1 : 1;
+            const dist = 150 + Math.random() * (w / 2 - 150);
+            const depth = 0.1 + Math.random() * 0.4;
+            const obj = { x: point.x + dist * side, y: point.y + (Math.random() - 0.5) * segmentLength, depth: depth, radius: depth * 7, color: SCORE_COLORS[Math.floor(Math.random() * SCORE_COLORS.length)], opacity: depth * 0.8 };
+            environmentObjects.push(obj);
+        }
+
+        // *** NEW *** Obstacle Spawning Logic
+        // Give a chance to spawn an obstacle near this control point
+        if (Math.random() < 0.4 && score > 500) { // Don't spawn obstacles at the very beginning
+            const range = w * 0.25 + Math.random() * w * 0.2;
+            const obstacle = {
+                originX: w / 2,
+                y: point.y,
+                size: 18 + Math.random() * 12,
+                speed: 1.5 + Math.random() * 2,
+                range: range,
+                direction: Math.random() < 0.5 ? 1 : -1
+            };
+            obstacle.x = obstacle.originX + (Math.random() * range * obstacle.direction);
+            obstacles.push(obstacle);
+        }
+    });
+
+    const pointsToSmooth = allControlPoints.slice(-numNewPoints - 2);
+    const newPathSegment = createSmoothPath(pointsToSmooth, PATH_DETAIL);
+    
+    const joinIndex = path.length > 0 ? PATH_DETAIL : 0;
+    const finalNewSegment = newPathSegment.slice(joinIndex);
+    path.push(...finalNewSegment);
+}
+
+// *** NEW *** Update obstacles positions
+function updateObstacles() {
+    obstacles.forEach(obs => {
+        obs.x += obs.speed * obs.direction;
+        if (obs.x > obs.originX + obs.range || obs.x < obs.originX - obs.range) {
+            obs.direction *= -1; // Reverse direction
+        }
+    });
+}
+
+// *** NEW *** Check for player-obstacle collisions
+function checkCollisions() {
+    for (const obs of obstacles) {
+        const dist = Math.hypot(player.x - obs.x, player.y - obs.y);
+        if (dist < player.size / 2 + obs.size / 2) {
+            handleGameOver();
+            break; // Stop checking after the first collision
+        }
+    }
+}
+
+// *** NEW *** Handle the game over state
+function handleGameOver() {
+    isGameOver = true;
+    pressing = false; // Stop player movement immediately
+    
+    // Show game over screen
+    instructions.innerHTML = 'Game Over<br><small>Tap to Restart</small>';
+    instructions.style.display = 'flex';
+    instructions.style.opacity = '1';
+
+    // Simple game over effect (player fades out)
+    let fadeOut = setInterval(() => {
+        player.opacity -= 0.1;
+        if (player.opacity <= 0) {
+            player.opacity = 0;
+            clearInterval(fadeOut);
+        }
+    }, 20);
+}
+
+
+// *** MODIFIED FUNCTION ***
+function update() {
+    if (isGameOver) return; // Stop all updates if game is over
+
+    // Player movement logic
+    if (pressing && path.length > 0) {
+        let remainingSpeed = PLAYER_SPEED;
+        while (remainingSpeed > 0 && pathIndex < path.length - 1) {
+            const nextPoint = path[pathIndex + 1];
+            const dx = nextPoint.x - player.x;
+            const dy = nextPoint.y - player.y;
+            const dist = Math.hypot(dx, dy);
+
+            if (dist <= remainingSpeed) {
+                player.x = nextPoint.x;
+                player.y = nextPoint.y;
+                pathIndex++;
+                remainingSpeed -= dist;
+            } else {
+                player.x += (dx / dist) * remainingSpeed;
+                player.y += (dy / dist) * remainingSpeed;
+                remainingSpeed = 0;
+            }
+        }
+    }
+    
+    const cameraTargetY = player.y;
+    camera.y += (cameraTargetY - camera.y) * camera.followSpeed;
+    
+    if (path.length - pathIndex < 50) {
+        generateMorePath();
+    }
+    
+    score = Math.floor(Math.max(0, (initialY - player.y)));
+    scoreUI.textContent = score;
+
+    const colorIndex = Math.floor(score / 1100) % SCORE_COLORS.length;
+    currentColor = SCORE_COLORS[colorIndex];
+    
+    // *** NEW *** Update game objects
+    updateObstacles();
+    checkCollisions();
+
+    // Cleanup logic
+    cleanupCounter++;
+    if (cleanupCounter > 200) {
+        const cleanupLine = camera.y + h / 2 + 50;
+        environmentObjects = environmentObjects.filter(obj => obj.y < cleanupLine);
+        obstacles = obstacles.filter(obj => obj.y < cleanupLine); // *** NEW *** Cleanup obstacles
+        cleanupCounter = 0;
+    }
+}
+
+
+// *** MODIFIED FUNCTION ***
+function draw() {
+    ctx.clearRect(0, 0, w, h);
+    
+    // --- Render Background Objects with Parallax ---
+    environmentObjects.forEach(obj => {
+        const screenY = (obj.y - camera.y) * obj.depth + h / 2;
+        if (screenY > -obj.radius && screenY < h + obj.radius) {
+            ctx.fillStyle = obj.color;
+            ctx.globalAlpha = obj.opacity;
+            ctx.beginPath();
+            ctx.arc(obj.x, screenY, obj.radius, 0, Math.PI * 2);
+            ctx.fill();
+        }
+    });
+    ctx.globalAlpha = 1;
+
+    // --- Render Foreground (Player and Path) ---
+    ctx.save();
+    ctx.translate(0, -camera.y + h / 2);
+
+    // Draw the base path
+    if (path.length > 1) {
+        ctx.strokeStyle = "#333";
+        ctx.lineWidth = 20;
+        ctx.lineJoin = "round";
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(path[0].x, path[0].y);
+        for (let i = 1; i < path.length; i++) {
+             ctx.lineTo(path[i].x, path[i].y);
+        }
+        ctx.stroke();
+    }
+    
+    // Draw the "painted" part of the path
+    if (pathIndex > 0) {
+        ctx.strokeStyle = currentColor;
+        ctx.lineWidth = 20;
+        ctx.lineJoin = "round";
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(path[0].x, path[0].y);
+        for (let i = 1; i <= pathIndex; i++) {
+             ctx.lineTo(path[i].x, path[i].y);
+        }
+        if(pressing) ctx.lineTo(player.x, player.y);
+        ctx.stroke();
+    }
+
+    // *** NEW *** Draw obstacles
+    ctx.fillStyle = OBSTACLE_COLOR;
+    obstacles.forEach(obs => {
+        ctx.beginPath();
+        ctx.arc(obs.x, obs.y, obs.size / 2, 0, Math.PI * 2);
+        ctx.fill();
+    });
+
+    // Draw player
+    ctx.globalAlpha = player.opacity; // Respect player opacity for fade out effect
+    ctx.fillStyle = currentColor;
+    ctx.beginPath();
+    ctx.arc(player.x, player.y, player.size / 2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+
+    ctx.restore();
+}
+
+function gameLoop() {
+    update();
+    draw();
+    requestAnimationFrame(gameLoop);
+}
+
+// --- Path Smoothing (Catmull-Rom) ---
+function getCatmullRomPoint(t,p0,p1,p2,p3){const t2=t*t;const t3=t2*t;return{x:0.5*((2*p1.x)+(-p0.x+p2.x)*t+(2*p0.x-5*p1.x+4*p2.x-p3.x)*t2+(-p0.x+3*p1.x-3*p2.x+p3.x)*t3),y:0.5*((2*p1.y)+(-p0.y+p2.y)*t+(2*p0.y-5*p1.y+4*p2.y-p3.y)*t2+(-p0.y+3*p1.y-3*p2.y+p3.y)*t3)}}
+function createSmoothPath(points,detail){if(points.length<2)return points;const sP=[];const pP=[points[0],...points,points[points.length-1]];for(let i=0;i<pP.length-3;i++){for(let j=0;j<detail;j++){sP.push(getCatmullRomPoint(j/detail,pP[i],pP[i+1],pP[i+2],pP[i+3]))}}sP.push(points[points.length-1]);return sP}
+
+// --- Event Handlers ---
+// *** MODIFIED FUNCTION ***
+function handlePressStart(e) {
+    // *** NEW *** If the game is over, the first tap should reset the game
+    if (isGameOver) {
+        resetGame();
+        return;
+    }
+
+    if (!gameStarted) {
+        gameStarted = true;
+        instructions.style.opacity = '0';
+        setTimeout(() => instructions.style.display = 'none', 300);
+    }
+    pressing = true;
+    if (e.type === "touchstart") e.preventDefault();
+}
+function handlePressEnd() { pressing = false; }
+
+
+// --- Initialization ---
+function init() {
+    w = canvas.width = window.innerWidth;
+    h = canvas.height = window.innerHeight;
+    resetGame();
+}
+
+// Listeners
+window.addEventListener("mousedown", handlePressStart);
+window.addEventListener("mouseup", handlePressEnd);
+window.addEventListener("mouseleave", handlePressEnd);
+window.addEventListener("touchstart", handlePressStart, { passive: false });
+window.addEventListener("touchend", handlePressEnd);
+window.addEventListener("touchcancel", handlePressEnd);
+window.addEventListener('resize', init);
+
+init();
+gameLoop();
+
+</script>
+</body>
+</html>
